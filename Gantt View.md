@@ -291,6 +291,15 @@ if (taskCount === 0) {
             yearLine: d.month === 1 && d > rangeStart,
         });
     }
+    // 範圍 ≤ 92 天（約一季）才加週刻度：每週一一條細線；超過 9 週時標籤隔週顯示，避免擠在一起
+    const weekData = [];
+    if (rangeSpanMs / 86400000 <= 92) {
+        for (let d = rangeStart.startOf('week'); d <= rangeEnd; d = d.plus({ weeks: 1 })) {
+            if (d >= rangeStart) weekData.push({ label: `${d.month}/${d.day}`, p: pct(d) });
+        }
+        const step = weekData.length > 9 ? 2 : 1;
+        weekData.forEach((w, i) => { if (i % step) w.label = ''; });
+    }
     // 今天不在範圍內就不畫今日線（避免卡在邊緣誤導）
     const todayP = (today >= rangeStart && today <= rangeEnd) ? pct(today) : null;
 
@@ -315,6 +324,11 @@ if (taskCount === 0) {
 .dvg-lbl{width:220px;flex-shrink:0;padding-right:8px;overflow:hidden;
   text-overflow:ellipsis;white-space:nowrap;color:var(--text-normal);cursor:default}
 .dvg-area{flex:1;position:relative;height:14px}
+.dvg-tcol.dvg-wk{height:30px}
+.dvg-tcol.dvg-wk .dvg-mname{bottom:15px}
+.dvg-wname{position:absolute;bottom:1px;font-size:9px;color:var(--text-faint);
+  transform:translateX(-50%);white-space:nowrap;pointer-events:none}
+.dvg-wl{opacity:.25}
 .dvg-ml{position:absolute;top:0;bottom:0;width:1px;
   background:var(--background-modifier-border);opacity:.5;pointer-events:none}
 .dvg-tl{position:absolute;top:-5px;bottom:-5px;width:2px;
@@ -334,9 +348,12 @@ if (taskCount === 0) {
     // 月份軸
     html += '<div class="dvg-axis">';
     html += `<div class="dvg-lcol">${RANGE_LABEL} 任務時間軸</div>`;
-    html += '<div class="dvg-tcol">';
+    html += `<div class="dvg-tcol${weekData.length ? ' dvg-wk' : ''}">`;
     for (const { label: ml, p: mp } of monthData) {
         html += `<span class="dvg-mname" style="left:${mp.toFixed(1)}%">${ml}</span>`;
+    }
+    for (const { label: wl, p: wp } of weekData) {
+        if (wl) html += `<span class="dvg-wname" style="left:${wp.toFixed(1)}%">${wl}</span>`;
     }
     if (todayP !== null) html += `<div class="dvg-tl" style="left:${todayP.toFixed(1)}%;top:0;bottom:0"></div>`;
     html += '</div></div>';
@@ -370,6 +387,9 @@ if (taskCount === 0) {
             html += '<div class="dvg-row">';
             html += `<div class="dvg-lbl" title="${t.label}">${t.label}</div>`;
             html += '<div class="dvg-area">';
+            for (const { p: wp } of weekData) {
+                html += `<div class="dvg-ml dvg-wl" style="left:${wp.toFixed(1)}%"></div>`;
+            }
             for (const { p: mp, yearLine } of monthData) {
                 html += `<div class="dvg-ml${yearLine ? ' dvg-yl' : ''}" style="left:${mp.toFixed(1)}%"></div>`;
             }
@@ -502,6 +522,7 @@ if (unscheduled.length > 0) {
 > **自訂範圍 / 放大**：填 Properties 的 `from` / `to`，有填就取代 `year` 整年
 > 　絕對日期 `2026-06-01`、月份 `2026-06`；或相對今天 `-3m` `+2w` `+10d` `today`（`m`/`y` 對齊月初/月底）
 > 　例：滾動視窗 `from: -3m`、`to: +2m` → 年底自動跨到明年，不會在 1/1 斷掉
+> **週刻度**：範圍 ≤ 92 天（約一季）時自動加上每週一的細線與日期標籤（超過 9 週隔週標示）
 > **跨範圍任務**：超出顯示範圍的一端畫成箭頭 ◀ ▶，提示卡會註明真實起訖日
 > **根資料夾**：自動偵測為本檔所在資料夾，免設定；要指向別的資料夾才在 `config.md` 或 Properties 填 `root_folder`
 > **樣式 / 分類 / 看板縮寫 / 優先度 emoji**：都在同資料夾的 `config.md` 調整，不必動腳本
