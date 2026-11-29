@@ -1,0 +1,13 @@
+#本機文件                                                                                                                                                                         
+my-vault
+CLAUDE.md
+docs/
+.DS_Store
+
+# 環境變數
+.env
+.env.*
+!.env.example
+
+# 本機工具設定
+.claude/

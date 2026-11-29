@@ -3,6 +3,8 @@ tags:
   - gantt
   - overview
 year:
+from:
+to:
 show_boards:
 show_archived: true
 ---
@@ -12,6 +14,7 @@ show_archived: true
 // ╔═══════════════════════════════════════════════════════════════╗
 // ║ 設定來源                                                       ║
 // ║  • 年份(YEAR)：本檔 frontmatter 的 `year`（空 = 今年）         ║
+// ║  • 範圍：frontmatter 的 `from` / `to`（有填就取代 year 整年）   ║
 // ║  • 樣式/分類：同資料夾的 config.md（內含一段 ```json）          ║
 // ║  • 根資料夾：自動偵測為本檔所在資料夾（可被 config 覆寫）       ║
 // ║ 想改設定 → 編輯 config.md，不必動這支腳本。                    ║
@@ -56,10 +59,55 @@ const TYPE_CONFIG    = CFG.type_config    ?? DEFAULTS.type_config;
 const TYPE_EDGE      = CFG.type_edge      ?? DEFAULTS.type_edge;
 // ─────────────────────────────────────────────────────
 
-const today      = dv.date('today');
-const yearStart  = dv.date(`${YEAR}-01-01`);
-const yearEnd    = dv.date(`${YEAR}-12-31`);
-const yearSpanMs = yearEnd.toMillis() - yearStart.toMillis() + 86400000;
+const today = dv.date('today');
+
+// ── 顯示範圍：from / to（有填就取代 year 整年；只填一端，另一端用 year 的年初/年底）
+//   絕對：2026-06-01、2026-06（from = 月初、to = 月底）
+//   相對今天：-3m / +2w / +10d / +1y / today（m、y 會對齊到月初/月底）
+const FM = dv.current().file.frontmatter ?? {};
+const rawBound = (key) => {
+    const v = FM[key] ?? dv.current()[key];
+    if (v == null || v === '') return null;
+    return v.toFormat ? v.toFormat('yyyy-MM-dd') : String(v).trim();
+};
+const parseBound = (raw, isEnd) => {
+    if (raw.toLowerCase() === 'today') return today;
+    let m = raw.match(/^([+-]?\d+)\s*([dwmy])$/i);
+    if (m) {
+        const unit = { d: 'days', w: 'weeks', m: 'months', y: 'years' }[m[2].toLowerCase()];
+        const d = today.plus({ [unit]: Number(m[1]) });
+        if (unit === 'days' || unit === 'weeks') return d;
+        return isEnd ? d.endOf('month').startOf('day') : d.startOf('month');
+    }
+    m = raw.match(/^\d{4}-\d{2}$/);
+    if (m) {
+        const d = dv.date(`${raw}-01`);
+        return d && (isEnd ? d.endOf('month').startOf('day') : d);
+    }
+    if (/^\d{4}-\d{2}-\d{2}/.test(raw)) return dv.date(raw.substring(0, 10));
+    return null;
+};
+
+let rangeStart = dv.date(`${YEAR}-01-01`);
+let rangeEnd   = dv.date(`${YEAR}-12-31`);
+let isRange    = false;
+const fromRaw  = rawBound('from');
+const toRaw    = rawBound('to');
+if (fromRaw || toRaw) {
+    const fs = fromRaw ? parseBound(fromRaw, false) : rangeStart;
+    const te = toRaw   ? parseBound(toRaw, true)    : rangeEnd;
+    if (!fs || !te || fs > te) {
+        dv.paragraph(`> [!warning] from / to 無法解析或 from 晚於 to（from: \`${fromRaw ?? ''}\`、to: \`${toRaw ?? ''}\`），改顯示 ${YEAR} 整年`);
+    } else {
+        rangeStart = fs;
+        rangeEnd   = te;
+        isRange    = true;
+    }
+}
+const rangeSpanMs = rangeEnd.toMillis() - rangeStart.toMillis() + 86400000;
+const RANGE_LABEL = isRange
+    ? `${rangeStart.toFormat('yyyy/MM/dd')} – ${rangeEnd.toFormat('yyyy/MM/dd')}`
+    : `${YEAR}`;
 
 const showBoards   = [].concat(dv.current().show_boards ?? []).filter(Boolean);
 const showArchived = dv.current().show_archived ?? false;
@@ -71,11 +119,11 @@ const fmt = (d) => {
     return m ? m[1] : null;
 };
 
-// 日期 → 年內百分比（0–100）
+// 日期 → 顯示範圍內百分比（0–100）
 const pct = (d) => {
     if (!d) return 0;
     const ms = d.toMillis ? d.toMillis() : dv.date(String(d)).toMillis();
-    return Math.max(0, Math.min(100, (ms - yearStart.toMillis()) / yearSpanMs * 100));
+    return Math.max(0, Math.min(100, (ms - rangeStart.toMillis()) / rangeSpanMs * 100));
 };
 
 const sanitize = (text) => text
@@ -160,7 +208,7 @@ for (const board of boards) {
 
         const s = task.start ?? task.due;
         const e = task.due ?? (task.start ? task.start.plus({days: 7}) : task.start);
-        if (s > yearEnd || e < yearStart) continue;
+        if (s > rangeEnd || e < rangeStart) continue;
 
         let status = normalizeStatus(task.section?.subpath);
         if (status === 'Archive' && !showArchived) continue;
@@ -187,12 +235,19 @@ for (const board of boards) {
         const sp        = pct(startDate);
         const ep        = Math.max(sp + 0.5, pct(endDate));
         const summary   = extractSummary(boardLines, task.line);
+        // 被顯示範圍截斷的一端：長條畫成箭頭，提示卡註明真實起訖
+        const clipL     = startDate < rangeStart;
+        const clipR     = endDate > rangeEnd;
+        const clipNote  = [
+            clipL ? `↩ 始於 ${fmt(startDate)}（範圍外）` : '',
+            clipR ? `↪ 延續至 ${fmt(endDate)}（範圍外）` : '',
+        ].filter(Boolean).join('<br>');
 
         byStatus[status].push({
             label,
             startStr: fmt(startDate),
             dueStr:   fmt(endDate) + (hasDue ? '' : ' (+7d)'),
-            sp, ep, isDone, isOverdue, isActive,
+            sp, ep, isDone, isOverdue, isActive, clipL, clipR, clipNote,
             typeColor: typeCfg?.color ?? null,
             typeLabel: typeCfg?.label ?? null,
             prioLabel,
@@ -223,14 +278,30 @@ dv.container.createEl('div').innerHTML =
 
 // ── HTML Gantt 圖 ────────────────────────────────────
 if (taskCount === 0) {
-    dv.paragraph(`> [!tip] ${YEAR} 年無含日期的任務`);
+    dv.paragraph(`> [!tip] ${RANGE_LABEL} 無含日期的任務`);
 } else {
-    const MONTHS = ['1','2','3','4','5','6','7','8','9','10','11','12'];
-    const monthData = MONTHS.map((m, i) => ({
-        label: `${m}月`,
-        p: pct(dv.date(`${YEAR}-${String(i + 1).padStart(2, '0')}-01`)),
-    }));
-    const todayP = pct(today);
+    // 範圍內每個月初一條刻度；跨年時標出年份，1 月 1 日畫較粗的年份分隔線
+    const multiYear = rangeStart.year !== rangeEnd.year;
+    const monthData = [];
+    for (let d = rangeStart.startOf('month'); d <= rangeEnd; d = d.plus({ months: 1 })) {
+        if (d < rangeStart) continue;
+        monthData.push({
+            label: multiYear && (d.month === 1 || !monthData.length) ? `${d.year}/${d.month}月` : `${d.month}月`,
+            p: pct(d),
+            yearLine: d.month === 1 && d > rangeStart,
+        });
+    }
+    // 範圍 ≤ 92 天（約一季）才加週刻度：每週一一條細線；超過 9 週時標籤隔週顯示，避免擠在一起
+    const weekData = [];
+    if (rangeSpanMs / 86400000 <= 92) {
+        for (let d = rangeStart.startOf('week'); d <= rangeEnd; d = d.plus({ weeks: 1 })) {
+            if (d >= rangeStart) weekData.push({ label: `${d.month}/${d.day}`, p: pct(d) });
+        }
+        const step = weekData.length > 9 ? 2 : 1;
+        weekData.forEach((w, i) => { if (i % step) w.label = ''; });
+    }
+    // 今天不在範圍內就不畫今日線（避免卡在邊緣誤導）
+    const todayP = (today >= rangeStart && today <= rangeEnd) ? pct(today) : null;
 
     const css = `<style>
 .dvg{font-size:12px;overflow-x:auto;margin:.4em 0}
@@ -253,24 +324,38 @@ if (taskCount === 0) {
 .dvg-lbl{width:220px;flex-shrink:0;padding-right:8px;overflow:hidden;
   text-overflow:ellipsis;white-space:nowrap;color:var(--text-normal);cursor:default}
 .dvg-area{flex:1;position:relative;height:14px}
+.dvg-tcol.dvg-wk{height:30px}
+.dvg-tcol.dvg-wk .dvg-mname{bottom:15px}
+.dvg-wname{position:absolute;bottom:1px;font-size:9px;color:var(--text-faint);
+  transform:translateX(-50%);white-space:nowrap;pointer-events:none}
+.dvg-wl{opacity:.25}
 .dvg-ml{position:absolute;top:0;bottom:0;width:1px;
   background:var(--background-modifier-border);opacity:.5;pointer-events:none}
 .dvg-tl{position:absolute;top:-5px;bottom:-5px;width:2px;
   background:var(--color-accent,#7c6ff7);opacity:.85;z-index:1;pointer-events:none}
 .dvg-bar{position:absolute;top:0;height:100%;border-radius:2px;min-width:8px;cursor:pointer}
 .dvg-bar:hover{filter:brightness(1.15)}
+.dvg-yl{width:2px;background:var(--text-faint);opacity:.8}
+.dvg-cl{border-top-left-radius:0;border-bottom-left-radius:0;
+  clip-path:polygon(6px 0,100% 0,100% 100%,6px 100%,0 50%)}
+.dvg-cr{border-top-right-radius:0;border-bottom-right-radius:0;
+  clip-path:polygon(0 0,calc(100% - 6px) 0,100% 50%,calc(100% - 6px) 100%,0 100%)}
+.dvg-cl.dvg-cr{clip-path:polygon(6px 0,calc(100% - 6px) 0,100% 50%,calc(100% - 6px) 100%,6px 100%,0 50%)}
 </style>`;
 
     let html = css + '<div class="dvg"><div class="dvg-inner">';
 
     // 月份軸
     html += '<div class="dvg-axis">';
-    html += `<div class="dvg-lcol">${YEAR} 任務時間軸</div>`;
-    html += '<div class="dvg-tcol">';
+    html += `<div class="dvg-lcol">${RANGE_LABEL} 任務時間軸</div>`;
+    html += `<div class="dvg-tcol${weekData.length ? ' dvg-wk' : ''}">`;
     for (const { label: ml, p: mp } of monthData) {
         html += `<span class="dvg-mname" style="left:${mp.toFixed(1)}%">${ml}</span>`;
     }
-    html += `<div class="dvg-tl" style="left:${todayP.toFixed(1)}%;top:0;bottom:0"></div>`;
+    for (const { label: wl, p: wp } of weekData) {
+        if (wl) html += `<span class="dvg-wname" style="left:${wp.toFixed(1)}%">${wl}</span>`;
+    }
+    if (todayP !== null) html += `<div class="dvg-tl" style="left:${todayP.toFixed(1)}%;top:0;bottom:0"></div>`;
     html += '</div></div>';
 
     // 各 section
@@ -296,15 +381,20 @@ if (taskCount === 0) {
             const summaryAttr = t.summary ? ` data-summary="${t.summary.replace(/"/g,'&quot;')}"` : '';
             const boardAttr   = ` data-board="${t.boardName.replace(/"/g,'&quot;')}"`;
             const sectionAttr = t.sectionHeading ? ` data-section="${t.sectionHeading.replace(/"/g,'&quot;')}"` : '';
+            const clipAttr    = t.clipNote ? ` data-clip="${t.clipNote}"` : '';
+            const clipCls     = (t.clipL ? ' dvg-cl' : '') + (t.clipR ? ' dvg-cr' : '');
 
             html += '<div class="dvg-row">';
             html += `<div class="dvg-lbl" title="${t.label}">${t.label}</div>`;
             html += '<div class="dvg-area">';
-            for (const { p: mp } of monthData) {
-                html += `<div class="dvg-ml" style="left:${mp.toFixed(1)}%"></div>`;
+            for (const { p: wp } of weekData) {
+                html += `<div class="dvg-ml dvg-wl" style="left:${wp.toFixed(1)}%"></div>`;
             }
-            html += `<div class="dvg-tl" style="left:${todayP.toFixed(1)}%"></div>`;
-            html += `<div class="dvg-bar" style="left:${t.sp.toFixed(1)}%;width:${w}%;background:${bg};${typeMark}" data-label="${t.label.replace(/"/g,'&quot;')}" data-tip="${tip}"${typeAttr}${prioAttr}${summaryAttr}${boardAttr}${sectionAttr}></div>`;
+            for (const { p: mp, yearLine } of monthData) {
+                html += `<div class="dvg-ml${yearLine ? ' dvg-yl' : ''}" style="left:${mp.toFixed(1)}%"></div>`;
+            }
+            if (todayP !== null) html += `<div class="dvg-tl" style="left:${todayP.toFixed(1)}%"></div>`;
+            html += `<div class="dvg-bar${clipCls}" style="left:${t.sp.toFixed(1)}%;width:${w}%;background:${bg};${typeMark}" data-label="${t.label.replace(/"/g,'&quot;')}" data-tip="${tip}"${clipAttr}${typeAttr}${prioAttr}${summaryAttr}${boardAttr}${sectionAttr}></div>`;
             html += '</div></div>';
         }
     }
@@ -343,10 +433,12 @@ if (taskCount === 0) {
             ? `<div style="color:var(--text-muted);margin-top:2px">🏷️ ${bar.dataset.type}</div>` : '';
         const prioLine = bar.dataset.prio
             ? `<div style="color:var(--text-muted);margin-top:2px">${bar.dataset.prio}</div>` : '';
+        const clipLine = bar.dataset.clip
+            ? `<div style="color:var(--text-accent);margin-top:2px">${bar.dataset.clip}</div>` : '';
         tt.innerHTML = `<div style="font-weight:600">${bar.dataset.label}</div>`
                      + summaryLine
                      + `<div style="color:var(--text-muted);margin-top:2px">${bar.dataset.tip}</div>`
-                     + typeLine + prioLine;
+                     + clipLine + typeLine + prioLine;
         tt.style.display = 'block';
         const r    = bar.getBoundingClientRect();
         let   left = r.left + r.width / 2 - tt.offsetWidth / 2;
@@ -427,6 +519,11 @@ if (unscheduled.length > 0) {
 ## 任務時間軸
 
 > **切換年份**：改本檔上方 Properties 的 `year`（留空 = 今年；每個 view 一年）
+> **自訂範圍 / 放大**：填 Properties 的 `from` / `to`，有填就取代 `year` 整年
+> 　絕對日期 `2026-06-01`、月份 `2026-06`；或相對今天 `-3m` `+2w` `+10d` `today`（`m`/`y` 對齊月初/月底）
+> 　例：滾動視窗 `from: -3m`、`to: +2m` → 年底自動跨到明年，不會在 1/1 斷掉
+> **週刻度**：範圍 ≤ 92 天（約一季）時自動加上每週一的細線與日期標籤（超過 9 週隔週標示）
+> **跨範圍任務**：超出顯示範圍的一端畫成箭頭 ◀ ▶，提示卡會註明真實起訖日
 > **根資料夾**：自動偵測為本檔所在資料夾，免設定；要指向別的資料夾才在 `config.md` 或 Properties 填 `root_folder`
 > **樣式 / 分類 / 看板縮寫 / 優先度 emoji**：都在同資料夾的 `config.md` 調整，不必動腳本
 > **篩選看板**：在上方 Properties 的 `show_boards` 填看板名稱，留空 = 顯示全部
